@@ -118,13 +118,20 @@ sudo ./scripts/lock-clocks.sh && ./scripts/benchmark.sh steps   # with clocks lo
 
 ---
 
-## What's left on the table (~1.6× more)
+## What's left on the table — and what isn't
 
-The nsys profile shows ~40 % of wall time is a **host-side GPU→CPU sync every denoising step** (the
-entropy-bound sampler reads canvas entropy on the CPU to decide which tokens to freeze). Eliminating it —
-by keeping token selection fully GPU-resident, or getting CUDA-graph capture working for the fixed-shape
-denoising loop — could recover most of that gap. Both are real **ggml code changes**, not flags. PRs welcome
-(note: [llama.cpp does not accept predominantly AI-generated PRs](https://github.com/ggml-org/llama.cpp/blob/master/AGENTS.md)).
+We profiled the forward pass to see if a ggml **code** change could go faster. Detailed write-up:
+[`docs/BOTTLENECK-ANALYSIS.md`](docs/BOTTLENECK-ANALYSIS.md). Summary:
+
+- The entropy-bound **sampler is not the bottleneck** (~1.8 ms of an ~81 ms step — the PR author already made
+  it GPU-resident).
+- **CUDA graphs don't help** — force-enabled them for this model's no-sync MMQ path and got **0%** (the decode
+  isn't launch-gap-bound).
+- The wall is **MoE GEMM efficiency**: at a 256-token canvas the expert matmuls are many small grouped-GEMMs;
+  `nvidia-smi dmon` shows SM ~61% / MEM ~22% — neither resource saturated.
+
+So the real levers are **a more efficient batched-MoE GEMM kernel** or **lower-precision weights** — both
+upstream-scale, correctness-sensitive work (and [llama.cpp does not accept predominantly AI-generated PRs](https://github.com/ggml-org/llama.cpp/blob/master/AGENTS.md)).
 
 ---
 
@@ -138,7 +145,8 @@ scripts/
   benchmark.sh       # reproduce the throughput sweeps
   lock-clocks.sh     # GPU clock-lock helper (run with sudo; reset with nvidia-smi -rgc)
 docs/
-  CUDA-TOOLKIT-BUG.md  # deep dive on the crash + fix (the key finding)
+  CUDA-TOOLKIT-BUG.md    # deep dive on the crash + fix (the key finding)
+  BOTTLENECK-ANALYSIS.md # profiling the forward pass: sampler, CUDA graphs, MoE GEMM wall
 results/
   RESULTS.md           # full numbers, GPU operating point, nsys bottleneck analysis
 ```
