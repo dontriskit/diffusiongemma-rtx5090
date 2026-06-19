@@ -1,0 +1,10 @@
+# Build outputs / large artifacts — never commit these
+llama.cpp/
+models/
+*.gguf
+*.nsys-rep
+*.sqlite
+build*/
+.venv/
+__pycache__/
+*.log
