@@ -78,6 +78,31 @@ nsys kernel breakdown (n=256, 8 steps):
 | `diffusion_dense_sample_kernel` | ~3% | on-device sampler, 1/step |
 | `rms_norm`, `cpy`, `quantize`, … | rest | hundreds of tiny kernels |
 
+## Finding 4 — the MoE GEMM shape, and why no path/kernel switch helps
+
+The model: **128 experts, top-8 per token**, 30 layers, embedding 2816, expert FFN 704, expert weights
+stored Q8_0/Q5_0. At a 256-token canvas:
+
+```
+256 tokens × 8 experts = 2048 token-expert pairs ÷ 128 experts ≈ 16 tokens per expert
+```
+
+So every MoE matmul is a **grouped-GEMM with M≈16 rows per expert** (K=2816→N=704 and back), ×3 (gate/up/down)
+×30 layers = ~90 tiny grouped-GEMMs per step. M≈16 is the small-batch regime where neither the integer MMQ
+kernel nor a tensor-core GEMM reaches good occupancy — matching the SM ~61% / MEM ~22% measurement.
+
+We A/B'd the matmul path (warmed up, 3 runs each, n=512/1024):
+
+| path | tok/s |
+|---|---:|
+| default (auto heuristic) | ~243 |
+| `GGML_CUDA_FORCE_MMQ=1` | ~244 |
+| `GGML_CUDA_FORCE_CUBLAS=1` (dequant + tensor-core) | ~243 |
+
+**No difference.** (An early un-warmed run showed the default ~20% slower — that was a cold-start artifact,
+not a real effect. Always discard a warmup run.) The auto-selection is already optimal; the wall is the
+M≈16 grouped-GEMM shape itself, not the path chosen to run it.
+
 ## What a real win would require
 
 - **More efficient batched-MoE GEMM** at moderate batch (better expert grouping / tiling so the 256-token
